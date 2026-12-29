@@ -16,6 +16,13 @@ CRM WhatsApp resmi berbasis **WhatsApp Cloud API**. Terima & balas chat dari ban
 - Catatan internal (tidak terkirim ke pelanggan) & jejak pengirim (agen/AI).
 - Pagination pesan (muat 50 + muat lama).
 
+### Nomor lewat QR (hanya baca)
+- Menu **Nomor → Hubungkan lewat QR**: scan dari HP (WhatsApp → Perangkat tertaut), chat pribadi baru masuk ke CRM.
+- CRM **tidak bisa mengirim** lewat nomor ini (teks, media, template, broadcast, AI ditolak di `server/wa.js`). Balasan dari HP ikut tercatat.
+- Tidak ditarik: grup, status, dan chat sebelum nomor ditautkan. Media di atas 25 MB dicatat tanpa file.
+- Memakai library **Baileys** (tidak resmi dari Meta) — ada risiko nomor dibatasi. Semua staf CRM bisa melihat chatnya.
+- Butuh **Node.js 22.13+** dan satu proses saja (jangan pm2 cluster). Sesi disimpan di `wa-session/` (atau `WA_SESSION_DIR`): rahasia, jangan di-commit; kalau hilang, cukup scan ulang.
+
 ### AI (Asisten)
 - Balas draft dengan tombol 🤖 atau **AI otomatis per nomor** (bot 24 jam).
 - **Peran**, **Funnel bertahap** (kartu langkah), dan **Knowledge** (kartu fakta) — jawaban presisi, tidak mengarang.

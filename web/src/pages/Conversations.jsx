@@ -132,6 +132,9 @@ export default function Conversations({ me, active, setActive }) {
     } catch (err) { alert('Gagal kirim: ' + err.message); } finally { setSending(false); }
   };
 
+  const activeConv = convs.find((c) => c.wa_id === active);
+  const chanOfMsg = (m) => channels.find((c) => c.id === m.channel_id && c.type === 'qr');
+
   const [aiBusy, setAiBusy] = useState(false);
   const aiSuggest = async () => {
     if (!active) return;
@@ -219,7 +222,7 @@ export default function Conversations({ me, active, setActive }) {
               <b>{convs.find((c) => c.wa_id === active)?.name || active}</b>
               <span className="num">{active}</span>
             </div>
-            {(() => {
+            {activeConv?.channel_type !== 'qr' && (() => {
               const ac = convs.find((c) => c.wa_id === active);
               const off = ac?.ai_off;
               return (
@@ -250,6 +253,7 @@ export default function Conversations({ me, active, setActive }) {
                   {m.direction === 'out' && m.sent_by ? m.sent_by + ' · ' : ''}
                   {new Date(m.created_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}
                   {m.direction === 'out' && m.status ? ' · ' + m.status : ''}
+                  {activeConv?.channel_type !== 'qr' && chanOfMsg(m) ? ' · lewat ' + chanOfMsg(m).label : ''}
                 </div>
               </div>
             )}
@@ -257,7 +261,13 @@ export default function Conversations({ me, active, setActive }) {
             ))}
             <div ref={bottom} />
           </div>
-          <form className="composer" onSubmit={send}>
+          {activeConv?.channel_type === 'qr' ? (
+            <div className="composer readonly">
+              <span>👁 Nomor ini hanya membaca chat. Balas lewat HP.</span>
+              <button type="button" className="attach" onClick={() => setShowNote(true)}>📝 Catatan</button>
+              <button type="button" className="attach" onClick={() => setShowPanel(true)}>ℹ️ Detail</button>
+            </div>
+          ) : <form className="composer" onSubmit={send}>
             <input type="file" ref={fileRef} style={{ display: 'none' }} onChange={(e) => sendFile(e.target.files[0])} />
             <div className="quick-wrap">
               <button type="button" className="attach" title="Aksi" onClick={() => setShowActions((s) => !s)}>{showActions ? '✕' : '＋'}</button>
@@ -295,7 +305,7 @@ export default function Conversations({ me, active, setActive }) {
                 <button disabled={sending || aiLocked}>Kirim</button>
               </>);
             })()}
-          </form>
+          </form>}
         </div>
       ) : (
         <div className="empty">Pilih percakapan di kiri.</div>

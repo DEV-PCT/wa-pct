@@ -5,3 +5,4 @@ media/
 .env
 .claude/
 firebase-sa.json
+wa-session/

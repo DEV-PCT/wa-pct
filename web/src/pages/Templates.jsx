@@ -19,7 +19,7 @@ export default function Templates() {
   const [allCh, setAllCh] = useState(false);
 
   const load = () => api('/templates/all' + (chId ? '?channel_id=' + chId : '')).then((d) => setList(d.error ? [] : d));
-  useEffect(() => { api('/channels').then((c) => { setChannels(c); if (c[0]) setChId(String(c[0].id)); }); }, []);
+  useEffect(() => { api('/channels').then((all) => { const c = all.filter((x) => x.type !== 'qr'); setChannels(c); if (c[0]) setChId(String(c[0].id)); }); }, []);
   useEffect(() => { if (chId) load(); }, [chId]);
 
   // jumlah variabel {{1}}.. di body

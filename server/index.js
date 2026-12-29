@@ -6,7 +6,7 @@ import {
   upsertContact, insertMessage, updateStatus,
   listConversations, listMessages, searchWaIds, getContact, updateContact, setContactAiOff, initDb, stats, incomingByChannel, agentReport, pipelineFunnel,
   initTplMedia, setTplMedia, getTplMedia,
-  initChannels, listChannels, getChannel, getChannelByPhone, createChannel, deleteChannel, setChannelAi, setChannelNumber,
+  initChannels, listChannels, getChannel, getChannelByPhone, createChannel, createQrChannel, deleteChannel, setChannelAi, hasMessage, setChannelNumber,
   setContactChannel, q,
   initPipelines, listPipelines, createPipeline, updatePipeline, deletePipeline,
   initQuickReplies, listQuickReplies, createQuickReply, deleteQuickReply,
@@ -15,6 +15,7 @@ import {
   initReminders, createReminder, listReminders, dueReminders, markReminderDone, deleteReminder,
 } from './db.js';
 import { sendText, downloadMedia, uploadMedia, sendMedia, saveMediaFile, listTemplates, sendTemplate, listAllTemplates, createTemplate, uploadSampleMedia } from './wa.js';
+import { initQr, startQr, qrStatus, removeQr } from './wa-qr.js';
 import { mountAuth, requireAuth, requireAdmin, requireReports, requireCap, initAuth } from './auth.js';
 import { initRoles, listRoles, upsertRole, deleteRole, initMasters, listMasters, addMaster, deleteMaster } from './db.js';
 import { loadConfig, cfg, setConfig, getConfigView } from './config.js';
@@ -153,6 +154,28 @@ app.post('/webhook', (req, res) => {
     }
   })().catch((e) => console.error('webhook error', e));
 });
+
+/* ---- Pesan dari nomor QR (hanya baca): simpan + notifikasi. Tanpa AI, tanpa balasan otomatis. ---- */
+async function onQrMessage({ channelId, waId, fromMe, name, msgId, type, body, fetchMedia, createdAt }) {
+  if (await hasMessage(msgId)) return; // WA bisa mengirim ulang setelah koneksi putus
+  const before = await getContact(waId);
+  await upsertContact(waId, name, channelId);
+  if (!fromMe && !before?.assignee && (await getSetting('AUTO_ASSIGN')) === '1') await assignRoundRobin(waId);
+  let mediaUrl = null;
+  if (fetchMedia) {
+    try { mediaUrl = await fetchMedia(); }
+    catch (e) { console.error('media QR gagal', e.message); body += ' (media gagal diunduh)'; }
+  }
+  const direction = fromMe ? 'out' : 'in', sentBy = fromMe ? 'HP' : null; // 'HP' = dibalas langsung dari ponsel
+  const id = await insertMessage({ waId, direction, type, body, waMsgId: msgId, mediaUrl, sentBy, channelId, createdAt });
+  const who = name || before?.name || waId;
+  broadcast({ kind: 'message', wa_id: waId, name: who, message: { id, direction, body, type, media_url: mediaUrl, sent_by: sentBy, channel_id: channelId, created_at: createdAt } });
+  if (fromMe) return;
+  const ch = await getChannel(channelId);
+  sendPushToAll({ title: '💬 ' + who, body, wa_id: waId }).catch((e) => console.error('push gagal', e.message));
+  sendFcmToAll({ title: '💬 ' + who, body, wa_id: waId }).catch((e) => console.error('fcm gagal', e.message));
+  sendTelegram(`💬 Pesan masuk dari ${who} (${waId})\nMasuk ke: ${ch?.label || 'Nomor QR'} (hanya baca)\nAgen: ${before?.assignee || 'belum ada agen'}\n\n${body}`);
+}
 
 /* ---- Form publik (tanpa login) ---- */
 app.get('/public/forms/:slug', async (req, res) => {
@@ -583,7 +606,7 @@ app.get('/api/channels', async (_req, res) => {
   const rows = await listChannels();
   // ambil nomor asli dari Meta sekali, lalu cache
   for (const c of rows) {
-    if (!c.phone_number) {
+    if (!c.phone_number && c.type !== 'qr') {
       try {
         const token = c.token || cfg('WA_TOKEN');
         const d = await (await fetch(`https://graph.facebook.com/v22.0/${c.phone_id}?fields=display_phone_number&access_token=${token}`)).json();
@@ -591,7 +614,8 @@ app.get('/api/channels', async (_req, res) => {
       } catch { /* diamkan */ }
     }
   }
-  res.json(rows.map((c) => ({ id: c.id, label: c.label, phone_id: c.phone_id, phone_number: c.phone_number || null, waba_id: c.waba_id, hasToken: !!c.token, ai_enabled: !!c.ai_enabled })));
+  res.json(rows.map((c) => ({ id: c.id, label: c.label, phone_id: c.phone_id, phone_number: c.phone_number || null, waba_id: c.waba_id, hasToken: !!c.token, ai_enabled: !!c.ai_enabled,
+    type: c.type, qr_status: c.type === 'qr' ? qrStatus(c.id).status : undefined })));
 });
 app.post('/api/channels', requireCap('channels'), async (req, res) => {
   const { label, phone_id, waba_id, token } = req.body;
@@ -599,10 +623,39 @@ app.post('/api/channels', requireCap('channels'), async (req, res) => {
   try { const id = await createChannel({ label, phone_id, waba_id, token }); res.json({ id }); }
   catch { res.status(409).json({ error: 'phone_id sudah terdaftar' }); }
 });
+// Nomor lewat QR (hanya baca). QR = kunci akses akun, jadi cuma lewat endpoint ber-hak akses, tidak lewat SSE.
+const qrChannel = async (req, res) => {
+  const ch = /^\d+$/.test(req.params.id) ? await getChannel(req.params.id) : null;
+  if (ch?.type === 'qr') return ch;
+  res.status(404).json({ error: 'Nomor QR tidak ditemukan' });
+};
+app.post('/api/channels/qr', requireCap('channels'), async (req, res) => {
+  const label = String(req.body?.label || '').trim().slice(0, 80);
+  if (!label) return res.status(400).json({ error: 'label wajib' });
+  const id = await createQrChannel(label);
+  startQr(id);
+  res.json({ id });
+});
+app.get('/api/channels/:id/qr', requireCap('channels'), async (req, res) => {
+  const ch = await qrChannel(req, res);
+  if (ch) res.set('Cache-Control', 'no-store').json(qrStatus(ch.id));
+});
+app.post('/api/channels/:id/qr', requireCap('channels'), async (req, res) => { // minta QR baru / sambung ulang
+  const ch = await qrChannel(req, res);
+  if (!ch) return;
+  if (!['open', 'qr', 'connecting'].includes(qrStatus(ch.id).status)) startQr(ch.id);
+  res.json({ ok: true });
+});
 app.delete('/api/channels/:id', requireCap('channels'), async (req, res) => {
+  const ch = await getChannel(req.params.id);
+  if (ch?.type === 'qr') {
+    await removeQr(ch.id);
+    await q('UPDATE contacts SET channel_id=NULL WHERE channel_id=$1', [ch.id]); // biar ikut nomor resmi kalau nanti chat ke sana
+  }
   await deleteChannel(req.params.id); res.json({ ok: true });
 });
 app.post('/api/channels/:id/ai', requireCap('channels'), async (req, res) => {
+  if ((await getChannel(req.params.id))?.type === 'qr') return res.status(400).json({ error: 'Nomor QR hanya baca, AI tidak bisa membalas' });
   await setChannelAi(req.params.id, req.body.on); res.json({ on: !!req.body.on });
 });
 
@@ -626,7 +679,7 @@ app.post('/api/templates', requireCap('templates'), async (req, res) => {
     let targets;
     if (req.body.all_channels) {
       const seen = new Set();
-      targets = (await listChannels()).filter((c) => (seen.has(c.waba_id) ? false : seen.add(c.waba_id)));
+      targets = (await listChannels()).filter((c) => c.type !== 'qr').filter((c) => (seen.has(c.waba_id) ? false : seen.add(c.waba_id)));
     } else {
       targets = [await pickChannel({ channel_id: req.body.channel_id })];
     }
@@ -773,7 +826,7 @@ if ((await listPipelines()).length === 0) {
   console.log('Pipeline default dibuat:', pid);
 }
 // seed channel pertama dari setting global (migrasi single -> multi)
-if ((await listChannels()).length === 0 && cfg('WA_PHONE_ID')) {
+if (!(await listChannels()).some((c) => c.type !== 'qr') && cfg('WA_PHONE_ID')) {
   await createChannel({ label: 'Nomor utama', phone_id: cfg('WA_PHONE_ID'), waba_id: cfg('WA_WABA_ID'), token: cfg('WA_TOKEN') });
   const ch = await getChannelByPhone(cfg('WA_PHONE_ID'));
   await q('UPDATE contacts SET channel_id=$1 WHERE channel_id IS NULL', [ch.id]);
@@ -788,7 +841,7 @@ async function chanOf(waId) {
 async function pickChannel({ channel_id, wa_id } = {}) {
   if (channel_id) return await getChannel(channel_id);
   if (wa_id) return await chanOf(wa_id);
-  return (await listChannels())[0] || null;
+  return (await listChannels()).find((c) => c.type !== 'qr') || null;
 }
 // Resolusi nilai variabel template per kontak. sources: [{type:'name'|'phone'|'text', value?}]
 function resolveParams(sources, contact) {
@@ -800,4 +853,5 @@ function resolveParams(sources, contact) {
 }
 const fillPreview = (tplText, params, name) =>
   params.reduce((t, p, i) => t.replaceAll(`{{${i + 1}}}`, p), tplText || `[template: ${name}]`);
+initQr(onQrMessage).catch((e) => console.error('WA QR init gagal', e.message));
 app.listen(port, () => console.log(`WA CRM (Postgres/Supabase) di http://localhost:${port}`));

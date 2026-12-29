@@ -56,12 +56,15 @@ export async function upsertContact(waId, name, channelId) {
     `INSERT INTO contacts(wa_id, name, channel_id, created_at) VALUES($1,$2,$3,$4)
      ON CONFLICT(wa_id) DO UPDATE SET
        name = COALESCE(EXCLUDED.name, contacts.name),
-       channel_id = COALESCE(contacts.channel_id, EXCLUDED.channel_id)`,
+       -- nomor resmi menang atas nomor QR (QR tidak bisa membalas)
+       channel_id = CASE WHEN EXCLUDED.channel_id IS NOT NULL AND EXISTS (SELECT 1 FROM channels WHERE id=contacts.channel_id AND type='qr')
+                              AND EXISTS (SELECT 1 FROM channels WHERE id=EXCLUDED.channel_id AND type<>'qr')
+                         THEN EXCLUDED.channel_id ELSE COALESCE(contacts.channel_id, EXCLUDED.channel_id) END`,
     [waId, name ?? null, channelId ?? null, now()]
   );
 }
 
-export async function insertMessage({ waId, direction, type = 'text', body, waMsgId, status, mediaUrl, sentBy, channelId }) {
+export async function insertMessage({ waId, direction, type = 'text', body, waMsgId, status, mediaUrl, sentBy, channelId, createdAt }) {
   // ponytail: dedup inbound by wa_msg_id — Meta redelivers webhooks on retry
   if (waMsgId) {
     const dup = await q('SELECT id FROM messages WHERE wa_msg_id=$1', [waMsgId]);
@@ -70,10 +73,12 @@ export async function insertMessage({ waId, direction, type = 'text', body, waMs
   const r = await q(
     `INSERT INTO messages(wa_id,direction,type,body,wa_msg_id,status,media_url,sent_by,channel_id,created_at)
      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
-    [waId, direction, type, body ?? null, waMsgId ?? null, status ?? null, mediaUrl ?? null, sentBy ?? null, channelId ?? null, now()]
+    [waId, direction, type, body ?? null, waMsgId ?? null, status ?? null, mediaUrl ?? null, sentBy ?? null, channelId ?? null, createdAt ?? now()]
   );
   return r.rows[0].id;
 }
+
+export const hasMessage = async (waMsgId) => !!(await q('SELECT 1 FROM messages WHERE wa_msg_id=$1', [waMsgId])).rows[0];
 
 export async function updateStatus(waMsgId, status) {
   await q('UPDATE messages SET status=$1 WHERE wa_msg_id=$2', [status, waMsgId]);
@@ -104,7 +109,7 @@ export const setContactAiOff = (waId, off) => q('UPDATE contacts SET ai_off=$1 W
 export const listConversations = async () =>
   (await q(`
     SELECT c.wa_id, c.name, c.labels, c.assignee, c.channel_id, c.stage, c.pipeline_id, c.ai_off,
-           ch.label AS channel_label, ch.ai_enabled AS channel_ai,
+           ch.label AS channel_label, ch.ai_enabled AS channel_ai, ch.type AS channel_type,
            (SELECT body FROM messages m WHERE m.wa_id=c.wa_id ORDER BY m.id DESC LIMIT 1) AS last_body,
            (SELECT direction FROM messages m WHERE m.wa_id=c.wa_id ORDER BY m.id DESC LIMIT 1) AS last_dir,
            (SELECT created_at FROM messages m WHERE m.wa_id=c.wa_id ORDER BY m.id DESC LIMIT 1) AS last_at
@@ -137,8 +142,9 @@ export async function initChannels() {
   await q('ALTER TABLE messages ADD COLUMN IF NOT EXISTS channel_id int');
   await q('ALTER TABLE channels ADD COLUMN IF NOT EXISTS ai_enabled int DEFAULT 0');
   await q('ALTER TABLE channels ADD COLUMN IF NOT EXISTS phone_number text'); // nomor tampil (+62..)
+  await q("ALTER TABLE channels ADD COLUMN IF NOT EXISTS type text NOT NULL DEFAULT 'cloud'"); // cloud = resmi, qr = tautan QR (hanya baca)
 }
-const CH_COLS = 'id, label, phone_id, waba_id, token, ai_enabled, phone_number';
+const CH_COLS = 'id, label, phone_id, waba_id, token, ai_enabled, phone_number, type';
 export const listChannels = async () => (await q(`SELECT ${CH_COLS} FROM channels ORDER BY id`)).rows;
 export const getChannel = async (id) => (await q(`SELECT ${CH_COLS} FROM channels WHERE id=$1`, [id])).rows[0];
 export const getChannelByPhone = async (phoneId) => (await q(`SELECT ${CH_COLS} FROM channels WHERE phone_id=$1`, [phoneId])).rows[0];
@@ -147,6 +153,8 @@ export const setChannelNumber = (id, num) => q('UPDATE channels SET phone_number
 export const createChannel = async ({ label, phone_id, waba_id, token }) =>
   (await q('INSERT INTO channels(label,phone_id,waba_id,token,created_at) VALUES($1,$2,$3,$4,$5) RETURNING id',
     [label, phone_id, waba_id, token ?? null, Date.now()])).rows[0].id;
+export const createQrChannel = async (label) =>
+  (await q("INSERT INTO channels(label,type,created_at) VALUES($1,'qr',$2) RETURNING id", [label, Date.now()])).rows[0].id;
 export const deleteChannel = (id) => q('DELETE FROM channels WHERE id=$1', [id]);
 export const setContactChannel = (waId, channelId) =>
   q('UPDATE contacts SET channel_id=$1 WHERE wa_id=$2 AND channel_id IS NULL', [channelId, waId]);

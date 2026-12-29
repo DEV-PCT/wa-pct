@@ -5,10 +5,12 @@ const API = 'https://graph.facebook.com/v20.0';
 
 // resolve kredensial per-channel, fallback ke setting global (single-nomor / template default)
 const tok = (ch) => (ch && ch.token) || cfg('WA_TOKEN');
-const phone = (ch) => (ch && ch.phone_id) || cfg('WA_PHONE_ID');
-const waba = (ch) => (ch && ch.waba_id) || cfg('WA_WABA_ID');
+// nomor QR hanya baca: tolak di sini supaya tidak diam-diam terkirim lewat nomor global
+const official = (ch) => { if (ch?.type === 'qr') throw new Error('Nomor ini terhubung lewat QR dan hanya bisa membaca chat'); return ch; };
+const phone = (ch) => official(ch)?.phone_id || cfg('WA_PHONE_ID');
+const waba = (ch) => official(ch)?.waba_id || cfg('WA_WABA_ID');
 
-const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp',
+export const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp',
   'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'video/mp4': 'mp4', 'application/pdf': 'pdf' };
 
 // List approved templates dari WABA channel.

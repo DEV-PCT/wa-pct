@@ -17,8 +17,8 @@ export default function BroadcastPage() {
   const [result, setResult] = useState(null);
 
   useEffect(() => {
-    api('/conversations').then(setContacts);
-    api('/channels').then(setChannels);
+    api('/conversations').then((d) => setContacts(d.filter((c) => c.channel_type !== 'qr'))); // nomor QR hanya baca
+    api('/channels').then((d) => setChannels(d.filter((c) => c.type !== 'qr')));
   }, []);
   useEffect(() => {
     setSel(null); setSources([]);
