@@ -11,6 +11,13 @@ const dayLabel = (ts) => {
   return d.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 };
 
+// Nomor QR hanya baca: balasan ditulis di WhatsApp Web (di HP: aplikasi WhatsApp). Kontak "lid_" tidak punya nomor asli.
+const waLink = (waId) => {
+  const phone = /^\d+$/.test(waId) ? waId : '';
+  if (/Android|iPhone|iPad/i.test(navigator.userAgent)) return phone ? 'https://wa.me/' + phone : 'https://wa.me/';
+  return 'https://web.whatsapp.com/' + (phone ? 'send?phone=' + phone : '');
+};
+
 export default function Conversations({ me, active, setActive }) {
   const [convs, setConvs] = useState([]);
   const [users, setUsers] = useState([]);
@@ -263,7 +270,8 @@ export default function Conversations({ me, active, setActive }) {
           </div>
           {activeConv?.channel_type === 'qr' ? (
             <div className="composer readonly">
-              <span>👁 Nomor ini hanya membaca chat. Balas lewat HP.</span>
+              <span>👁 CRM hanya membaca chat ini. Balas dengan akun WhatsApp <b>{activeConv.channel_label || 'nomor ini'}</b>.</span>
+              <a className="wa-open" href={waLink(active)} target="_blank" rel="noopener noreferrer">💬 Balas di WhatsApp</a>
               <button type="button" className="attach" onClick={() => setShowNote(true)}>📝 Catatan</button>
               <button type="button" className="attach" onClick={() => setShowPanel(true)}>ℹ️ Detail</button>
             </div>

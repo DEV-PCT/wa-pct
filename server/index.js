@@ -24,6 +24,7 @@ import { aiReply } from './ai.js';
 import { initPush, getVapidPublic, sendPushToAll, savePushSub, deletePushSub } from './push.js';
 import { initFcm, saveFcmToken, deleteFcmToken, sendFcmToAll } from './fcm.js';
 import { sendTelegram } from './telegram.js';
+import { mountFunnel } from './funnel.js';
 
 try { process.loadEnvFile(); } catch { /* no .env, use real env */ }
 
@@ -44,6 +45,7 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: '30mb', verify: (req, _res, buf) => { req.rawBody = buf; } })); // simpan raw buat verifikasi signature
 mountAuth(app);
+mountFunnel(app);
 
 /* ---- SSE: push pesan baru ke frontend realtime ---- */
 const clients = new Set();
