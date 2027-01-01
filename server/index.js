@@ -15,7 +15,7 @@ import {
   initReminders, createReminder, listReminders, dueReminders, markReminderDone, deleteReminder,
 } from './db.js';
 import { sendText, downloadMedia, uploadMedia, sendMedia, saveMediaFile, listTemplates, sendTemplate, listAllTemplates, createTemplate, uploadSampleMedia } from './wa.js';
-import { initQr, startQr, qrStatus, removeQr } from './wa-qr.js';
+import { initQr, startQr, qrStatus, removeQr, qrAktif, QR_DIKUNCI } from './wa-qr.js';
 import { mountAuth, requireAuth, requireAdmin, requireReports, requireCap, initAuth } from './auth.js';
 import { initRoles, listRoles, upsertRole, deleteRole, initMasters, listMasters, addMaster, deleteMaster } from './db.js';
 import { loadConfig, cfg, setConfig, getConfigView } from './config.js';
@@ -632,6 +632,7 @@ const qrChannel = async (req, res) => {
   res.status(404).json({ error: 'Nomor QR tidak ditemukan' });
 };
 app.post('/api/channels/qr', requireCap('channels'), async (req, res) => {
+  if (!qrAktif) return res.status(403).json({ error: QR_DIKUNCI });
   const label = String(req.body?.label || '').trim().slice(0, 80);
   if (!label) return res.status(400).json({ error: 'label wajib' });
   const id = await createQrChannel(label);

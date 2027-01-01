@@ -66,8 +66,13 @@ async function handle(b, sock, channelId, m) {
     createdAt: Number(m.messageTimestamp || 0) * 1000 || Date.now() });
 }
 
+// Scan QR dikunci sejak 1 Jan 2027 (nomor 8080 terblokir). Buka lagi hanya dengan WA_QR_AKTIF=1 di .env lalu restart.
+export const qrAktif = process.env.WA_QR_AKTIF === '1';
+export const QR_DIKUNCI = 'Scan QR dimatikan oleh admin';
+
 export async function startQr(id) {
   stop(id);
+  if (!qrAktif) { sessions.set(id, { status: 'error', qr: null, error: QR_DIKUNCI, dead: true }); return; }
   const s = { status: 'connecting', qr: null, error: null, tries: sessions.get(id)?.tries || 0 };
   sessions.set(id, s);
   const alive = () => sessions.get(id) === s && !s.dead; // false kalau sudah dihentikan / diganti
