@@ -25,6 +25,7 @@ import { initPush, getVapidPublic, sendPushToAll, savePushSub, deletePushSub } f
 import { initFcm, saveFcmToken, deleteFcmToken, sendFcmToAll } from './fcm.js';
 import { sendTelegram } from './telegram.js';
 import { mountFunnel } from './funnel.js';
+import { ATURAN_TANDA, pisahTanda, balasanMedia, bolehAck, initPetugas, tandaiPetugas } from './petugas.js';
 
 try { process.loadEnvFile(); } catch { /* no .env, use real env */ }
 
@@ -134,17 +135,32 @@ app.post('/webhook', (req, res) => {
                 const hid = await insertMessage({ waId: m.from, direction: 'out', body: txt, waMsgId: wid, status: 'sent', sentBy: 'AI', channelId });
                 broadcast({ kind: 'message', wa_id: m.from, message: { id: hid, direction: 'out', body: txt, type: 'text', status: 'sent', sent_by: 'AI', created_at: Date.now() } });
                 broadcast({ kind: 'handover', wa_id: m.from, name: profileName }); // notif agen
+                await tandaiPetugas(m.from, profileName, 'Minta bicara dengan petugas');
               } else {
                 const hist = (await listMessages(m.from, null, 50)).filter((x) => x.direction !== 'note').slice(-20)
                   .map((x) => ({ role: x.direction === 'in' ? 'user' : 'assistant', content: x.body || '' }));
-                const reply = await aiReply(await aiSystem(), hist);
+                const { teks: reply, alasan } = pisahTanda(await aiReply(await aiSystem(), hist), body);
                 if (reply) {
                   const wid = await sendText(ch, m.from, reply);
                   const rid = await insertMessage({ waId: m.from, direction: 'out', body: reply, waMsgId: wid, status: 'sent', sentBy: 'AI', channelId });
                   broadcast({ kind: 'message', wa_id: m.from, message: { id: rid, direction: 'out', body: reply, type: 'text', status: 'sent', sent_by: 'AI', created_at: Date.now() } });
                 }
+                if (alasan || !reply) await tandaiPetugas(m.from, profileName, alasan || 'AI tidak menjawab');
               }
-            } catch (e) { console.error('AI auto-reply gagal', e.message); }
+            } catch (e) {
+              console.error('AI auto-reply gagal', e.message);
+              await tandaiPetugas(m.from, profileName, 'AI gagal membalas');
+            }
+          }
+          // Gambar, berkas, suara: AI tidak bisa membacanya → balas singkat & minta petugas memeriksa
+          const media2 = ch?.ai_enabled && !before?.ai_off && balasanMedia(m.type);
+          if (media2 && bolehAck(m.from)) {
+            try {
+              const wid = await sendText(ch, m.from, media2.teks);
+              const mid = await insertMessage({ waId: m.from, direction: 'out', body: media2.teks, waMsgId: wid, status: 'sent', sentBy: 'AI', channelId });
+              broadcast({ kind: 'message', wa_id: m.from, message: { id: mid, direction: 'out', body: media2.teks, type: 'text', status: 'sent', sent_by: 'AI', created_at: Date.now() } });
+            } catch (e) { console.error('balasan media gagal', e.message); }
+            await tandaiPetugas(m.from, profileName, media2.alasan);
           }
         }
         for (const s of v.statuses ?? []) {
@@ -321,11 +337,13 @@ app.post('/public/chat/:vid', async (req, res) => {
       await setContactAiOff(waId, 1);
       await out((await getSetting('AI_HANDOVER_TEXT')) || 'Baik, kakak akan kami hubungkan dengan admin kami ya 🙏 Mohon ditunggu sebentar.');
       broadcast({ kind: 'handover', wa_id: waId, name: who });
+      await tandaiPetugas(waId, who, 'Web chat: minta bicara dengan petugas');
     } else {
       const hist = (await listMessages(waId, null, 50)).filter((x) => x.direction !== 'note').slice(-20)
         .map((x) => ({ role: x.direction === 'in' ? 'user' : 'assistant', content: x.body || '' }));
-      const reply = await aiReply(await aiSystem(), hist);
+      const { teks: reply, alasan } = pisahTanda(await aiReply(await aiSystem(), hist), body);
       if (reply) await out(reply);
+      if (alasan) await tandaiPetugas(waId, who, 'Web chat: ' + alasan);
     }
   } catch (e) {
     console.error('AI web chat gagal', e.message);
@@ -500,7 +518,7 @@ async function aiSystem() {
     + '3) Satu langkah per balasan; jangan borong semua pertanyaan sekaligus.\n'
     + 'Alur bertahap (urut):\n' + funnel.map((t, i) => `Langkah ${i + 1}: ${t}`).join('\n');
   if (know.length) s += '\n\nGUNAKAN HANYA FAKTA di bawah untuk jawaban spesifik (harga, program, syarat, jadwal). Kalau tidak ada di sini, JANGAN mengarang — bilang akan dicek/diteruskan ke admin:\n' + know.map((k) => `• ${k.title ? k.title + ': ' : ''}${k.body}`).join('\n');
-  return s;
+  return s + ATURAN_TANDA;
 }
 
 app.post('/api/ai-suggest', async (req, res) => {
@@ -509,7 +527,7 @@ app.post('/api/ai-suggest', async (req, res) => {
   try {
     const msgs = (await listMessages(wa_id, null, 50)).filter((m) => m.direction !== 'note').slice(-20); // memori per percakapan
     const history = msgs.map((m) => ({ role: m.direction === 'in' ? 'user' : 'assistant', content: m.body || '' }));
-    res.json({ text: await aiReply(await aiSystem(), history) });
+    res.json({ text: pisahTanda(await aiReply(await aiSystem(), history)).teks });
   } catch (e) { res.status(502).json({ error: e.message }); }
 });
 app.get('/api/ai-config', requireCap('settings'), async (_req, res) => res.json({
@@ -816,6 +834,7 @@ await initQuickReplies();
 await initForms();
 formBase = (await getSetting('FORM_BASE_URL')) || '';
 await initReminders();
+await initPetugas();
 await initRoles();
 await initMasters();
 await initAuth();

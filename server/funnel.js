@@ -22,19 +22,26 @@ export const newLeads = async (since, until, limit) =>
     ORDER BY f.first_at, f.wa_id LIMIT $3`, [since, until, limit])).rows
     .map((r) => ({ hp: r.wa_id, nama: r.name || '', mulai: Number(r.first_at), agen: r.agent || '', teks: r.teks || '' }));
 
-// Percakapan nomor QR (8080) yang pesan TERAKHIR-nya dari calon. Tanpa nama & nomor: id hanya sidik untuk mencegah pengingat ganda.
+// Percakapan nomor resmi yang butuh petugas: pesan TERAKHIR dari calon (AI tidak membalas), atau ditandai
+// butuh petugas (contacts.butuh_sejak) dan petugas belum membalas sejak itu. Tanpa nama & nomor: id hanya sidik.
 export const waiting = async (since, until) =>
   (await q(`
-    SELECT t.wa_id, t.created_at,
+    SELECT x.wa_id, x.sejak, x.perlu,
            (SELECT left(string_agg(b.body, ' '), 1500) FROM
-             (SELECT body FROM messages WHERE wa_id=t.wa_id AND direction='in' AND body IS NOT NULL ORDER BY id DESC LIMIT 12) b) AS teks
-    FROM (SELECT DISTINCT ON (m.wa_id) m.wa_id, m.direction, m.created_at
-          FROM messages m JOIN channels ch ON ch.id = m.channel_id AND ch.type='qr'
-          WHERE m.direction IN ('in','out') AND m.created_at >= $1
-          ORDER BY m.wa_id, m.created_at DESC, m.id DESC) t
-    WHERE t.direction='in' AND t.created_at <= $2
-    ORDER BY t.created_at LIMIT 200`, [since, until])).rows
-    .map((r) => ({ id: sha(`${process.env.FUNNEL_TOKEN}|${r.wa_id}`).toString('hex').slice(0, 24), terakhir: Number(r.created_at), teks: r.teks || '' }));
+             (SELECT body FROM messages WHERE wa_id=x.wa_id AND direction='in' AND body IS NOT NULL ORDER BY id DESC LIMIT 12) b) AS teks
+    FROM (
+      SELECT t.wa_id, p.ada AS perlu, CASE WHEN p.ada THEN c.butuh_sejak ELSE t.created_at END AS sejak, t.direction
+      FROM (SELECT DISTINCT ON (m.wa_id) m.wa_id, m.direction, m.created_at
+            FROM messages m JOIN channels ch ON ch.id = m.channel_id AND ch.type IS DISTINCT FROM 'qr'
+            WHERE m.direction IN ('in','out') AND m.type NOT IN ('reaction','sticker') AND m.created_at >= $1
+            ORDER BY m.wa_id, m.created_at DESC, m.id DESC) t
+      JOIN contacts c ON c.wa_id = t.wa_id
+      CROSS JOIN LATERAL (SELECT c.butuh_sejak IS NOT NULL AND c.butuh_sejak >= $1 AND NOT EXISTS (
+        SELECT 1 FROM messages o WHERE o.wa_id = c.wa_id AND o.direction = 'out' AND o.created_at >= c.butuh_sejak
+          AND COALESCE(o.sent_by, '') NOT IN ('AI','Auto')) AS ada) p) x
+    WHERE (x.perlu OR x.direction = 'in') AND x.sejak <= $2
+    ORDER BY x.sejak LIMIT 200`, [since, until])).rows
+    .map((r) => ({ id: sha(`${process.env.FUNNEL_TOKEN}|${r.wa_id}`).toString('hex').slice(0, 24), terakhir: Number(r.sejak), perlu: !!r.perlu, teks: r.teks || '' }));
 
 export function mountFunnel(app) {
   app.get('/integrasi/menunggu', async (req, res, next) => {
